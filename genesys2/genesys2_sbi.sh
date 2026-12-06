@@ -3,6 +3,11 @@ set -e
 
 # Variables
 CONFIG_FILE="genesys2_defconfig"
+# Rocket clock gating at boot (chipyard my_reports/clock_gating.md):
+#   COSMIC_CLOCK_GATING=1 (default) clears chicken CSR 0x7c1 on every hart,
+#   COSMIC_CLOCK_GATING=0 leaves gating off (baseline on the same bitstream).
+COSMIC_CLOCK_GATING=${COSMIC_CLOCK_GATING:-1}
+if [ "$COSMIC_CLOCK_GATING" = "1" ]; then CG_TAG=cg; else CG_TAG=nocg; fi
 OPENSBI_DIR=../
 UBOOT_DIR=../u-boot
 UBOOT_CONFIG_DIR=$UBOOT_DIR/configs
@@ -47,9 +52,10 @@ if ! make distclean; then
     exit 1
 fi
 
-echo "Building OpenSBI with U-Boot payload..."
+echo "Building OpenSBI with U-Boot payload (COSMIC_CLOCK_GATING=$COSMIC_CLOCK_GATING)..."
 if ! make PLATFORM=generic FW_DEBUG=1 \
     CROSS_COMPILE=riscv64-linux-gnu- \
+    platform-cflags-y="-DCOSMIC_CLOCK_GATING=$COSMIC_CLOCK_GATING" \
     FW_PAYLOAD_PATH=$UBOOT_BIN \
     FW_FDT_PATH=$DTB_FILE \
     -j16; then
@@ -101,7 +107,12 @@ if [ ! -f "$BUILD_DIR/fw_payload.bin" ] || [ ! -f "$BUILD_DIR/fw_payload.elf" ];
     exit 1
 fi
 
+# Keep a labelled copy so the gating-on and gating-off images can coexist.
+cp $BUILD_DIR/fw_payload.bin $BUILD_DIR/fw_payload_$CG_TAG.bin
+cp $BUILD_DIR/fw_payload.elf $BUILD_DIR/fw_payload_$CG_TAG.elf
+
 echo "Firmware binaries copied to $BUILD_DIR"
-echo "  - fw_payload.bin"
+echo "  - fw_payload.bin  (COSMIC_CLOCK_GATING=$COSMIC_CLOCK_GATING)"
 echo "  - fw_payload.elf"
+echo "  - fw_payload_$CG_TAG.bin / .elf (labelled copies)"
 echo "OpenSBI build process completed successfully"

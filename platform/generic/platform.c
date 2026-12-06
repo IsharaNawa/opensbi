@@ -30,6 +30,15 @@
 #include <sbi_utils/serial/semihosting.h>
 #include <sbi_utils/timer/fdt_timer.h>
 
+/* Rocket custom machine-mode "chicken" CSR (clock-gate disable bits). */
+#define CSR_ROCKET_CHICKEN	0x7c1
+
+/* 1 = enable Rocket clock gating at boot; 0 = leave it off (baseline).
+ * Set from genesys2/genesys2_sbi.sh via platform-cflags-y. */
+#ifndef COSMIC_CLOCK_GATING
+#define COSMIC_CLOCK_GATING	1
+#endif
+
 /* List of platform override modules generated at compile time */
 extern const struct fdt_driver *const platform_override_modules[];
 
@@ -237,6 +246,44 @@ int generic_early_init(bool cold_boot)
 int generic_final_init(bool cold_boot)
 {
 	void *fdt = fdt_get_address_rw();
+
+	/*
+	 * Path B (ISB cache experiment): pre-program three HPM counters on
+	 * EVERY hart and expose them to lower privilege levels, so the
+	 * pipelined apps can read D-cache miss / release / cached-miss counts
+	 * with a bare unprivileged csrr (hpmcounter3/4/5) instead of an SBI trap.
+	 *
+	 * Rocket mhpmevent encoding = (one-hot event mask << 8) | eventSetId.
+	 * The memory event set is id 2; D$ miss = bit 1, D$ release = bit 2,
+	 * D$ cached miss = bit 6 (cacheable refills only, excludes uncached MMIO):
+	 *     D$ miss        -> (0x02 << 8) | 2 = 0x202
+	 *     D$ release     -> (0x04 << 8) | 2 = 0x402
+	 *     D$ cached miss -> (0x40 << 8) | 2 = 0x4002
+	 *
+	 * This block MUST stay above the `!cold_boot` early return so it also
+	 * runs on secondary harts when Linux HSM-starts them. mcounteren only
+	 * delegates M->S; user-mode reads additionally need scounteren, which
+	 * only S-mode (Linux) can set -- done by the hpm_scounteren module.
+	 */
+	csr_write(CSR_MHPMEVENT3, 0x202);              /* counter 3 = D$ miss        */
+	csr_write(CSR_MHPMEVENT4, 0x402);              /* counter 4 = D$ release     */
+	csr_write(CSR_MHPMEVENT5, 0x4002);             /* counter 5 = D$ cached miss */
+	csr_clear(CSR_MCOUNTINHIBIT, (1UL << 3) | (1UL << 4) | (1UL << 5)); /* run 3,4,5 */
+	csr_set(CSR_MCOUNTEREN,     (1UL << 3) | (1UL << 4) | (1UL << 5));  /* S-mode read */
+
+	/*
+	 * COSMIC clock gating (chipyard my_reports/clock_gating.md): Rocket's
+	 * chicken CSR 0x7c1 disables the D-cache (bit 0), I-cache (bit 1) and
+	 * core (bit 2) clock gates, and those bits are SET at reset whenever the
+	 * gates are built in. Clear them on EVERY hart so a core sleeping in WFI
+	 * stops its clock. Harts built without gating ignore the write (the bits
+	 * are not implemented there); 0x7c1 exists on every Rocket core.
+	 * Same placement rule as above: must run on secondary harts too.
+	 * Build with COSMIC_CLOCK_GATING=0 for the gating-off baseline.
+	 */
+#if COSMIC_CLOCK_GATING
+	csr_clear(CSR_ROCKET_CHICKEN, 0x7UL);
+#endif
 
 	if (!cold_boot)
 		return 0;
