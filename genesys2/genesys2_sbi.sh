@@ -3,7 +3,7 @@ set -e
 
 # Variables
 CONFIG_FILE="genesys2_defconfig"
-# Rocket clock gating at boot (chipyard my_reports/clock_gating.md):
+# Rocket clock gating at boot (chipyard research_docs_and_logs/my_reports/clock_gating.md):
 #   COSMIC_CLOCK_GATING=1 (default) clears chicken CSR 0x7c1 on every hart,
 #   COSMIC_CLOCK_GATING=0 leaves gating off (baseline on the same bitstream).
 COSMIC_CLOCK_GATING=${COSMIC_CLOCK_GATING:-1}
